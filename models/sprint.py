@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from odoo import models, fields, api
+from odoo import models, fields, api, _
 from odoo.exceptions import ValidationError
 
 from odoo.addons.test_import_export.tests.test_load import message
@@ -9,15 +9,23 @@ from odoo.addons.test_import_export.tests.test_load import message
 class ProjectSprint(models.Model):
     _name = 'project.sprint'
     _description = 'Project Sprint'
+    _inherit = ['mail.thread', 'mail.activity.mixin']
+
+    class State:
+        PLANNED = 'planned'
+        ACTIVE = 'active'
+        CLOSED = 'closed'
+
+    STATE_CHOICES = [
+        (State.PLANNED, _('Planned')),
+        (State.ACTIVE, _('Active')),
+        (State.CLOSED, _('Closed')),
+    ]
 
     name = fields.Char(string='Sprint Name', required=True)
     start_date = fields.Date(string='Start Date', required=True)
     end_date = fields.Date(string='End Date', required=True)
-    state = fields.Selection([
-        ('planned', 'Planned'),
-        ('active', 'Active'),
-        ('closed', 'Closed')
-    ], string='State', default='planned')
+    state = fields.Selection(STATE_CHOICES, string='State', default='planned')
     team_id = fields.Many2one('project.project', string='Team/Project')
     sprint_goal = fields.Text(string='Sprint Goal')
 
@@ -26,6 +34,40 @@ class ProjectSprint(models.Model):
         default=True,
         help='When enabled, task deadlines will be automatically set to sprint end date'
     )
+
+    task_ids = fields.One2many('project.task', 'sprint_id', string='Tasks')
+
+    is_planned = fields.Boolean(
+        compute='_compute_state_booleans',
+        store=False,  # Usually not needed to store; compute on read is fast
+        index=False,
+    )
+    is_active = fields.Boolean(
+        compute='_compute_state_booleans',
+        store=False,
+    )
+    is_closed = fields.Boolean(
+        compute='_compute_state_booleans',
+        store=False,
+    )
+
+    @api.depends('state')
+    def _compute_state_booleans(self):
+        for sprint in self:
+            sprint.is_planned = (sprint.state == self.State.PLANNED)
+            sprint.is_active  = (sprint.state == self.State.ACTIVE)
+            sprint.is_closed  = (sprint.state == self.State.CLOSED)
+
+    def action_edit_sprint(self):
+        self.ensure_one()
+        return {
+            'type': 'ir.actions.act_window',
+            'view_mode': 'form',
+            'res_model': 'project.sprint',
+            'res_id': self.id,
+            'target': 'current',
+            'flags': {'mode': 'edit'},
+        }
 
     @api.constrains('state', 'team_id')
     def _check_single_active_sprint(self):
