@@ -65,6 +65,23 @@ class ProjectSprint(models.Model):
 
             sprint.is_immutable = sprint.state != self.State.PLANNED
 
+    @api.onchange('start_date', 'end_date')
+    def _onchange_dates(self):
+        if self.start_date and self.end_date and self.start_date > self.end_date:
+            return {
+                'warning': {
+                    'title': _("Dates mismatch"),
+                    'message': _("Start date cannot be after end date."),
+                }
+            }
+        return None
+
+    @api.constrains('start_date', 'end_date')
+    def _check_dates(self):
+        for sprint in self:
+            if sprint.start_date and sprint.end_date and sprint.start_date > sprint.end_date:
+                raise ValidationError(_("Start date cannot be after end date."))
+
     @api.onchange('state')
     def onchange_state(self):
         if not self._origin.id:
