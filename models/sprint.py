@@ -5,6 +5,17 @@ from odoo.exceptions import ValidationError
 
 
 class ProjectSprint(models.Model):
+    """
+    ProjectSprint model represents a sprint in a project.
+
+    Features:
+    - Tracks sprint name, start/end dates, team, goal, and state.
+    - Enforces a simple state machine: planned → active → closed.
+    - Immutable fields once sprint is active or closed.
+    - Automatically updates task deadlines if enabled.
+    - Logs key events in chatter (mail.thread).
+    """
+
     _name = 'project.sprint'
     _description = 'Project Sprint'
     _inherit = ['mail.thread', 'mail.activity.mixin']
@@ -20,6 +31,7 @@ class ProjectSprint(models.Model):
         (State.CLOSED, _('Closed')),
     ]
 
+    # Fields that cannot be changed once sprint has started
     IMMUTABLE_FIELDS = {
         'name',
         'start_date',
@@ -29,17 +41,18 @@ class ProjectSprint(models.Model):
         'automatically_set_deadlines',
     }
 
-    name = fields.Char(string='Sprint Name', required=True)
-    start_date = fields.Date(string='Start Date', required=True)
-    end_date = fields.Date(string='End Date', required=True)
+    # Sprint fields
+    name = fields.Char(string='Sprint Name', tracking=True, required=True)
+    start_date = fields.Date(string='Start Date', tracking=True, required=True)
+    end_date = fields.Date(string='End Date', tracking=True, required=True)
     state = fields.Selection(
         STATE_CHOICES,
         string='State',
         default=State.PLANNED,
-        tracking=True,
+        tracking=True,  # Tracks changes in chatter
     )
-    team_id = fields.Many2one('project.project', string='Team/Project')
-    sprint_goal = fields.Text(string='Sprint Goal')
+    team_id = fields.Many2one('project.project', string='Team/Project', tracking=True)
+    sprint_goal = fields.Text(string='Sprint Goal', tracking=True)
 
     automatically_set_deadlines = fields.Boolean(
         string='Automatically Set Deadlines',
@@ -47,17 +60,21 @@ class ProjectSprint(models.Model):
         help='When enabled, task deadlines will be automatically set to sprint end date'
     )
 
-    task_ids = fields.One2many('project.task', 'sprint_id', string='Tasks')
+    task_ids = fields.One2many('project.task', 'sprint_id', string='Tasks', tracking=True)
 
+    # Computed booleans for state display and readonly logic
     is_planned = fields.Boolean(compute='_compute_state_booleans')
     is_active = fields.Boolean(compute='_compute_state_booleans')
     is_closed = fields.Boolean(compute='_compute_state_booleans')
-
     is_immutable = fields.Boolean(compute='_compute_state_booleans')
 
     @api.depends('state')
     def _compute_state_booleans(self):
-        # noinspection PyTypeChecker
+        """
+        Compute helper booleans for views and logic:
+        - is_planned, is_active, is_closed: for statusbar / decorations
+        - is_immutable: for readonly fields after sprint start
+        """
         for sprint in self:
             sprint.is_planned = sprint.state == self.State.PLANNED
             sprint.is_active = sprint.state == self.State.ACTIVE
@@ -65,8 +82,14 @@ class ProjectSprint(models.Model):
 
             sprint.is_immutable = sprint.state != self.State.PLANNED
 
+    # -------------------------
+    # Date validation
+    # -------------------------
     @api.onchange('start_date', 'end_date')
     def _onchange_dates(self):
+        """
+        Warn user in the form if start_date is after end_date.
+        """
         if self.start_date and self.end_date and self.start_date > self.end_date:
             return {
                 'warning': {
@@ -78,12 +101,26 @@ class ProjectSprint(models.Model):
 
     @api.constrains('start_date', 'end_date')
     def _check_dates(self):
+        """
+        Ensure start_date is not after end_date on create or write.
+        Raises ValidationError if violated.
+        """
         for sprint in self:
             if sprint.start_date and sprint.end_date and sprint.start_date > sprint.end_date:
                 raise ValidationError(_("Start date cannot be after end date."))
 
+    # -------------------------
+    # State handling
+    # -------------------------
     @api.onchange('state')
     def onchange_state(self):
+        """
+        Warn users if they try to manually change the state
+        in the form view to an invalid transition.
+        Allowed transitions:
+        - planned → active
+        - active → closed
+        """
         if not self._origin.id:
             return
 
@@ -111,6 +148,10 @@ class ProjectSprint(models.Model):
         return None
 
     def handle_state_change(self, old_state, new_state):
+        """
+        Central handler for all state transitions.
+        Posts messages in chatter based on the transition.
+        """
         self.ensure_one()
 
         if old_state == self.State.PLANNED and new_state == self.State.ACTIVE:
@@ -128,13 +169,23 @@ class ProjectSprint(models.Model):
                     body=_("Sprint closed successfully. All tasks completed!")
                 )
 
+    # -------------------------
+    # Immutability enforcement
+    # -------------------------
     def write(self, vals):
-        # Allow explicit bypass (admin tools, migrations, etc.)
+        """
+        Enforces field immutability once sprint is active/closed.
+        Handles state transitions and posts messages in chatter.
+
+        Notes:
+        - Only fields in IMMUTABLE_FIELDS are locked.
+        - 'state' can always be changed via workflow.
+        - Admins can bypass via context: {'allow_sprint_edit': True}
+        """
         if self.env.context.get('allow_sprint_edit'):
             return super().write(vals)
 
         for sprint in self:
-            # Enforce immutability once sprint is active or closed
             if sprint.state != self.State.PLANNED:
                 forbidden = self.IMMUTABLE_FIELDS & set(vals.keys())
                 if forbidden:
@@ -159,17 +210,23 @@ class ProjectSprint(models.Model):
 
         return super().write(vals)
 
+    # -------------------------
+    # Action buttons
+    # -------------------------
     def action_start_sprint(self):
+        """Button to start the sprint from planned → active."""
         self.ensure_one()
         if self.is_planned:
             self.write({'state': self.State.ACTIVE})
 
     def action_close_sprint(self):
+        """Button to close the sprint from active → closed."""
         self.ensure_one()
         if self.is_active:
             self.write({'state': self.State.CLOSED})
 
     def action_edit_sprint(self):
+        """Opens the sprint form in edit mode."""
         self.ensure_one()
         return {
             'type': 'ir.actions.act_window',
@@ -180,8 +237,15 @@ class ProjectSprint(models.Model):
             'flags': {'mode': 'edit'},
         }
 
+    # -------------------------
+    # Constraints
+    # -------------------------
     @api.constrains('state', 'team_id')
     def _check_single_active_sprint(self):
+        """
+        Only one active sprint per team is allowed.
+        Raises ValidationError otherwise.
+        """
         for sprint in self:
             if sprint.state == self.State.ACTIVE and sprint.team_id:
                 active_sprints = self.search([
@@ -194,11 +258,19 @@ class ProjectSprint(models.Model):
 
 
 class ProjectTask(models.Model):
+    """
+    Extension of project.task to link tasks to sprints and automatically
+    update deadlines when assigned to a sprint.
+    """
     _inherit = 'project.task'
 
-    sprint_id = fields.Many2one('project.sprint', string='Sprint', tracking=True)
+    sprint_id = fields.Many2one('project.sprint', string='Sprint')
 
     def write(self, vals):
+        """
+        If a task is assigned to a sprint with auto deadlines,
+        set task date_deadline to sprint end date.
+        """
         if 'sprint_id' in vals:
             new_sprint_id = vals['sprint_id']
             new_sprint = self.env['project.sprint'].browse(new_sprint_id) if new_sprint_id else False
@@ -207,6 +279,4 @@ class ProjectTask(models.Model):
                 deadline = datetime.combine(new_sprint.end_date, datetime.max.time())
                 vals['date_deadline'] = deadline
 
-        result = super().write(vals)
-
-        return result
+        return super().write(vals)
